@@ -1,1 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>AR Cake Slicer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+    body { background: #000; color: #fff; overflow: hidden; height: 100dvh; display: flex; flex-direction: column; }
+    #viewport { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #111; }
+    video, #snapshot { width: 100%; height: 100%; object-fit: cover; }
+    #snapshot { display: none; }
+    svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    #controls { background: rgba(20, 20, 22, 0.94); padding: 14px 18px 28px; border-top: 1px solid #333; display: flex; flex-direction: column; gap: 10px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    label { font-size: 13px; color: #ccc; min-width: 68px; }
+    input[type="range"] { flex: 1; accent-color: #ff9f0a; }
+    span.val { font-weight: 600; min-width: 40px; text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; }
+    .seg { display: flex; flex: 1; background: #2c2c2e; border-radius: 8px; padding: 2px; }
+    .seg button { flex: 1; background: transparent; color: #ccc; border: none; padding: 6px; border-radius: 6px; font-size: 13px; font-weight: 600; }
+    .seg button.active { background: #ff9f0a; color: #000; }
+    .actions { display: flex; gap: 8px; margin-top: 4px; }
+    .btn { flex: 1; background: #ff9f0a; color: #000; border: none; padding: 11px 12px; border-radius: 10px; font-weight: 700; font-size: 14px; text-align: center; text-decoration: none; }
+    .btn.secondary { background: #2c2c2e; color: #fff; }
+  </style>
+</head>
+<body>
+  <div id="viewport">
+    <video id="cam" autoplay playsinline muted></video>
+    <img id="snapshot" alt="Captured cake guide" />
+    <svg id="overlay" viewBox="0 0 400 400" preserveAspectRatio="xMidYMid slice"></svg>
+  </div>
+
+  <div id="controls">
+    <div class="row">
+      <label>Shape</label>
+      <div class="seg">
+        <button id="btnRound" class="active" onclick="setShape('round')">Round</button>
+        <button id="btnSquare" onclick="setShape('square')">Square</button>
+      </div>
+    </div>
+    <div class="row">
+      <label id="countLabel">Slices</label>
+      <input id="slices" type="range" min="2" max="16" value="5" />
+      <span class="val" id="slicesVal">5</span>
+    </div>
+    <div class="row">
+      <label>Size</label>
+      <input id="radius" type="range" min="60" max="185" value="140" />
+      <span class="val" id="radiusVal">140</span>
+    </div>
+    <div class="row">
+      <label>Tilt</label>
+      <input id="tilt" type="range" min="35" max="100" value="100" />
+      <span class="val" id="tiltVal">100%</span>
+    </div>
+    <div class="row">
+      <label>Rotate</label>
+      <input id="rot" type="range" min="0" max="360" value="0" />
+      <span class="val" id="rotVal">0°</span>
+    </div>
+
+    <div class="actions" id="liveActions">
+      <button class="btn secondary" id="startBtn" onclick="startCamera()">Start Camera</button>
+      <button class="btn" onclick="capturePhoto()">Snap Photo</button>
+    </div>
+    <div class="actions" id="snapActions" style="display:none;">
+      <button class="btn secondary" onclick="retakePhoto()">Retake</button>
+      <a class="btn" id="downloadLink" download="cake-guide.png">Save Image</a>
+    </div>
+  </div>
+
+  <canvas id="canvas" style="display:none;"></canvas>
+
+  <script>
+    let shape = 'round';
+    const video = document.getElementById('cam');
+    const snapImg = document.getElementById('snapshot');
+    const svg = document.getElementById('overlay');
+    const inputs = ['slices', 'radius', 'tilt', 'rot'].map(id => document.getElementById(id));
+
+    function setShape(newShape) {
+      shape = newShape;
+      document.getElementById('btnRound').classList.toggle('active', shape === 'round');
+      document.getElementById('btnSquare').classList.toggle('active', shape === 'square');
+      const slider = document.getElementById('slices');
+      if (shape === 'square') {
+        document.getElementById('countLabel').textContent = 'Pieces';
+        slider.min = 2; slider.max = 25; slider.value = 9;
+      } else {
+        document.getElementById('countLabel').textContent = 'Slices';
+        slider.min = 2; slider.max = 16; slider.value = 5;
+      }
+      draw();
+    }
+
+    function getGridDims(n) {
+      let bestR = 1, bestC = n;
+      for (let r = 1; r <= Math.sqrt(n); r++) {
+        if (n % r === 0) { bestR = r; bestC = n / r; }
+      }
+      if (bestR === 1 && n > 3) {
+        bestR = Math.round(Math.sqrt(n));
+        bestC = Math.ceil(n / bestR);
+      }
+      return [bestR, bestC];
+    }
+
+    function getParams() {
+      const n = +inputs[0].value;
+      const rx = +inputs[1].value;
+      const ry = rx * (+inputs[2].value / 100);
+      const rotDeg = +inputs[3].value;
+      return { n, rx, ry, rotDeg, rotRad: rotDeg * (Math.PI / 180) };
+    }
+
+    function draw() {
+      const { n, rx, ry, rotDeg, rotRad } = getParams();
+      document.getElementById('slicesVal').textContent = n;
+      document.getElementById('radiusVal').textContent = rx;
+      document.getElementById('tiltVal').textContent = inputs[2].value + '%';
+      document.getElementById('rotVal').textContent = rotDeg + '°';
+
+      let html = '';
+      if (shape === 'round') {
+        html += `<ellipse cx="200" cy="200" rx="${rx}" ry="${ry}" fill="none" stroke="#ff9f0a" stroke-width="3" />`;
+        html += `<circle cx="200" cy="200" r="4" fill="#ff9f0a" />`;
+        for (let i = 0; i < n; i++) {
+          const a = rotRad + (i * 2 * Math.PI) / n;
+          html += `<line x1="200" y1="200" x2="${200 + rx * Math.cos(a)}" y2="${200 + ry * Math.sin(a)}" stroke="#ff9f0a" stroke-width="2.5" stroke-dasharray="6,4" />`;
+        }
+      } else {
+        const [rows, cols] = getGridDims(n);
+        const left = 200 - rx, top = 200 - ry, w = rx * 2, h = ry * 2;
+        html += `<g transform="rotate(${rotDeg} 200 200)">`;
+        html += `<rect x="${left}" y="${top}" width="${w}" height="${h}" fill="none" stroke="#ff9f0a" stroke-width="3" />`;
+        for (let c = 1; c < cols; c++) {
+          const x = left + (w * c) / cols;
+          html += `<line x1="${x}" y1="${top}" x2="${x}" y2="${top + h}" stroke="#ff9f0a" stroke-width="2.5" stroke-dasharray="6,4" />`;
+        }
+        for (let r = 1; r < rows; r++) {
+          const y = top + (h * r) / rows;
+          html += `<line x1="${left}" y1="${y}" x2="${left + w}" y2="${y}" stroke="#ff9f0a" stroke-width="2.5" stroke-dasharray="6,4" />`;
+        }
+        html += `</g>`;
+      }
+      svg.innerHTML = html;
+    }
+
+    async function startCamera() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false
+        });
+        video.srcObject = stream;
+        document.getElementById('startBtn').style.display = 'none';
+      } catch (err) {
+        alert('Camera blocked. Open over HTTPS in Safari and allow camera access.');
+      }
+    }
+
+    function capturePhoto() {
+      const canvas = document.getElementById('canvas');
+      const vw = video.videoWidth || 1080;
+      const vh = video.videoHeight || 1440;
+      canvas.width = vw;
+      canvas.height = vh;
+      const ctx = canvas.getContext('2d');
+
+      if (video.srcObject) {
+        ctx.drawImage(video, 0, 0, vw, vh);
+      } else {
+        ctx.fillStyle = '#1c1c1e';
+        ctx.fillRect(0, 0, vw, vh);
+      }
+
+      const scale = Math.min(vw, vh) / 400;
+      const { n, rx, ry, rotDeg, rotRad } = getParams();
+      const cx = vw / 2, cy = vh / 2;
+      const srx = rx * scale, sry = ry * scale;
+
+      ctx.strokeStyle = '#ff9f0a';
+      ctx.fillStyle = '#ff9f0a';
+      ctx.lineWidth = 3 * scale;
+
+      if (shape === 'round') {
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, srx, sry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, 4 * scale, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.setLineDash([6 * scale, 4 * scale]);
+        ctx.lineWidth = 2.5 * scale;
+        for (let i = 0; i < n; i++) {
+          const a = rotRad + (i * 2 * Math.PI) / n;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(cx + srx * Math.cos(a), cy + sry * Math.sin(a));
+          ctx.stroke();
+        }
+      } else {
+        const [rows, cols] = getGridDims(n);
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(rotRad);
+        ctx.strokeRect(-srx, -sry, srx * 2, sry * 2);
+
+        ctx.setLineDash([6 * scale, 4 * scale]);
+        ctx.lineWidth = 2.5 * scale;
+        for (let c = 1; c < cols; c++) {
+          const x = -srx + (srx * 2 * c) / cols;
+          ctx.beginPath(); ctx.moveTo(x, -sry); ctx.lineTo(x, sry); ctx.stroke();
+        }
+        for (let r = 1; r < rows; r++) {
+          const y = -sry + (sry * 2 * r) / rows;
+          ctx.beginPath(); ctx.moveTo(-srx, y); ctx.lineTo(srx, y); ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      const dataUrl = canvas.toDataURL('image/png');
+      snapImg.src = dataUrl;
+      snapImg.style.display = 'block';
+      video.style.display = 'none';
+      svg.style.display = 'none';
+      document.getElementById('downloadLink').href = dataUrl;
+      document.getElementById('liveActions').style.display = 'none';
+      document.getElementById('snapActions').style.display = 'flex';
+    }
+
+    function retakePhoto() {
+      snapImg.style.display = 'none';
+      video.style.display = 'block';
+      svg.style.display = 'block';
+      document.getElementById('liveActions').style.display = 'flex';
+      document.getElementById('snapActions').style.display = 'none';
+    }
+
+    inputs.forEach(el => el.addEventListener('input', draw));
+    draw();
+    startCamera();
+  </script>
+</body>
+</html>
 
